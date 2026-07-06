@@ -1,38 +1,247 @@
 <!DOCTYPE html>
 <html>
 <head>
-    <title>Shaolin x32: Controle</title>
-    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
-    <link rel="stylesheet" href="style.css">
+<meta charset="UTF-8">
+<title>Shaolin V2</title>
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+
+<style>
+    body {
+    background:#0f1115; color:white; 
+    font-family:sans-serif;
+    margin:0; 
+    display:flex; 
+    justify-content:space-around;
+    align-items:center; 
+    height:100vh;
+    touch-action: none;
+    user-select: none;
+    }
+    .joystick-container {
+    width:200px; height:200px; border:2px solid #333;
+    border-radius:15px; background:#1c1f26; position:relative;
+    touch-action: none; /*importante zé*/
+    }
+    .joystick-stick {
+    width:40px; height:40px; background:#00c3ff;
+    border-radius:50%; position:absolute;
+    top:50%; left:50%; transform:translate(-50%,-50%);
+    }
+    .center {
+    display:flex; flex-direction:column; align-items:center; gap:15px;
+    }
+    button {
+    padding:10px 20px; border:none; border-radius:8px;
+    background:#2a2f3a; color:white; font-size:16px;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+    }
+    .status { font-size:18px; }
+    .motors {
+    display:grid; grid-template-columns:1fr 1fr;
+    gap:10px; margin-top:10px;
+    }
+    .motor {
+    background:#1c1f26; padding:10px; border-radius:8px;
+    text-align:center;
+    }
+</style>
 </head>
+
 <body>
-    <div id="container">
-        <div class="joystick-zone" id="zone-left">
-            <div class="joystick-base"><div id="stick-left" class="stick"></div></div>
-        </div>
 
-        <div id="menu">
-            <h2 id="mode-display">OFF</h2>
-            <div class="btn-group">
-                <button onclick="sendMode(0)">OFF</button>
-                <button onclick="sendMode(1)">ON</button>
-                <button onclick="sendMode(2)">HYBRID</button>
-            </div>
+    <div class="joystick-container" id="left"><div class="joystick-stick"></div></div>
 
-            <button id="armBtn" class="action-btn" style="background: #ff4d4d;" onclick="toggleArm()">ARMAR</button>
+    <div class="center">
+        <button onclick="toggleArm()" id="armBtn">ARM</button>
+        <button onclick="mode()">ANGLE/ACRO</button>
+    <a href="/pid.html"><button>Configurar PID</button></a>
 
-
-            <div id="telemetry">
-            PITCH: <span id="valP">0</span>° | ROLL: <span id="valR">0</span>°
-            </div>
-            <button class="action-btn" onclick="calibrate()">CALIBRAR</button>
-            <button class="action-btn" onclick="location.href='/pid.html'">AJUSTES PID</button>    
-        </div>
-        
-        <div class="joystick-zone" id="zone-right">
-            <div class="joystick-base"><div id="stick-right" class="stick"></div></div>
-        </div>
+    <div class="motors">
+        <div class="motor">FL: <span id="fl">0</span></div>
+        <div class="motor">FR: <span id="fr">0</span></div>
+        <div class="motor">BL: <span id="bl">0</span></div>
+        <div class="motor">BR: <span id="br">0</span></div>
     </div>
-    <script src="script.js"></script>
+    </div>
+
+    <div class="joystick-container" id="right"><div class="joystick-stick"></div></div>
+
+    <script>
+        let ws = new WebSocket("ws://" + location.host + "/ws");
+
+        let throttle=0,yaw=0,pitch=0,roll=0;
+        let armed = false;
+        let angleMode = true; // true = ANGLE, false = ACRO
+
+        const left = document.getElementById("left");
+        const right = document.getElementById("right");
+        const leftStick = left.querySelector(".joystick-stick");
+        const rightStick = right.querySelector(".joystick-stick");
+
+        const activeTouches = { left:null, right:null };
+
+        // ===== UPDATE STICK =====
+        function updateStick(stick, container, clientX, clientY){
+            const rect = container.getBoundingClientRect();
+
+            let x = Math.max(0, Math.min(clientX - rect.left, rect.width));
+            let y = Math.max(0, Math.min(clientY - rect.top, rect.height));
+
+            stick.style.left = x + "px";
+            stick.style.top = y + "px";
+
+            let xNorm = (x / rect.width) * 200 - 100;
+            let yNorm = (y / rect.height) * 200 - 100;
+
+            return {xNorm, yNorm};
+        }
+
+        // ===== ARM =====
+        function updateArmUI() {
+            const btn = document.getElementById("armBtn");
+
+            if (armed) {
+                btn.innerText = "DISARM";
+            } else {
+                btn.innerText = "ARM";
+            }
+        }
+
+        function toggleArm() {
+            if (!armed) {
+                ws.send("ARM");
+                armed = true;
+            } else {
+                ws.send("DISARM");
+                armed = false;
+            }
+            updateArmUI();
+        }
+
+        //modo
+        function updateModeUI() {
+            const btn = document.querySelector("button[onclick='mode()']");
+
+            if (angleMode) {
+                btn.innerText = "ANGLE";
+            } else {
+                btn.innerText = "ACRO";
+            }
+        }
+
+        function mode() {
+            ws.send("MODE");
+            angleMode = !angleMode;
+            updateModeUI();
+
+            if(navigator.vibrate) navigator.vibrate(10);
+        }
+
+        // ===== TOUCH START =====
+        function handleStart(e){
+            if(navigator.vibrate) navigator.vibrate(10);
+
+            for(const t of e.changedTouches){
+                const x = t.clientX;
+                const y = t.clientY;
+
+                const l = left.getBoundingClientRect();
+                const r = right.getBoundingClientRect();
+
+                if(activeTouches.left === null &&
+                x>=l.left && x<=l.right && y>=l.top && y<=l.bottom){
+                    activeTouches.left = t.identifier;
+                }
+                else if(activeTouches.right === null &&
+                x>=r.left && x<=r.right && y>=r.top && y<=r.bottom){
+                    activeTouches.right = t.identifier;
+                }
+            }
+        }
+
+        // ===== TOUCH MOVE =====
+        function handleMove(e){
+            e.preventDefault();
+
+            for(const t of e.changedTouches){
+
+                if(t.identifier === activeTouches.left){
+                    const d = updateStick(leftStick, left, t.clientX, t.clientY);
+                    throttle = Math.floor(255 - (d.yNorm+100)*1.275);
+                    yaw = Math.floor(d.xNorm);
+                }
+
+                if(t.identifier === activeTouches.right){
+                    const d = updateStick(rightStick, right, t.clientX, t.clientY);
+                    pitch = Math.floor(-d.yNorm);
+                    roll = Math.floor(d.xNorm);
+                }
+            }
+        }
+
+        // ===== TOUCH END =====
+        function handleEnd(e){
+            for(const t of e.changedTouches){
+
+                if(t.identifier === activeTouches.left){
+                    activeTouches.left = null;
+                    leftStick.style.left = "50%";
+                    leftStick.style.top = "50%";
+                    yaw = 0;
+                }
+
+                if(t.identifier === activeTouches.right){
+                    activeTouches.right = null;
+                    rightStick.style.left = "50%";
+                    rightStick.style.top = "50%";
+                    pitch = 0;
+                    roll = 0;
+                }
+            }
+        }
+
+        // ===== EVENTOS =====
+        left.addEventListener("touchstart", handleStart, {passive:false});
+        right.addEventListener("touchstart", handleStart, {passive:false});
+
+        document.addEventListener("touchmove", handleMove, {passive:false});
+        document.addEventListener("touchend", handleEnd);
+        document.addEventListener("touchcancel", handleEnd);
+
+        // ===== ENVIO =====
+        function send(){
+            ws.send(`${throttle},${yaw},${pitch},${roll}`);
+        }
+        setInterval(send, 30);
+
+        // ===== TELEMETRIA =====
+        ws.onmessage = (event) => {
+            try {
+                const data = JSON.parse(event.data);
+
+                document.getElementById("fl").innerText = data.fl ?? 0;
+                document.getElementById("fr").innerText = data.fr ?? 0;
+                document.getElementById("bl").innerText = data.bl ?? 0;
+                document.getElementById("br").innerText = data.br ?? 0;
+
+                if(data.armed !== undefined){
+                    armed = data.armed == 1;
+                    updateArmUI();
+                }
+
+                if(data.mode !== undefined){
+                    angleMode = data.mode == 1;
+                    updateModeUI();
+                }
+
+            } catch (e) {
+                console.log("Erro JSON:", event.data);
+            }
+        };
+
+        updateArmUI();
+        updateModeUI();
+    </script>
 </body>
 </html>
