@@ -36,7 +36,10 @@
     touch-action: manipulation;
     -webkit-tap-highlight-color: transparent;
     }
-    .status { font-size:18px; }
+    .status { font-size:14px; text-align:center; max-width:220px; min-height:2.4em; }
+    .status.ok { color:#6fdc8c; }
+    .status.warn { color:#ffb454; }
+    .status.off { color:#ff6b6b; }
     .motors {
     display:grid; grid-template-columns:1fr 1fr;
     gap:10px; margin-top:10px;
@@ -54,8 +57,9 @@
 
     <div class="center">
         <button onclick="toggleArm()" id="armBtn">ARM</button>
-        <button onclick="mode()">ANGLE/ACRO</button>
-    <a href="/pid.html"><button>Configurar PID</button></a>
+        <button onclick="mode()" id="modeBtn">ANGLE/ACRO</button>
+        <a href="/config.html"><button>Configurar</button></a>
+        <div class="status off" id="status">Conectando…</div>
 
     <div class="motors">
         <div class="motor">FL: <span id="fl">0</span></div>
@@ -68,7 +72,7 @@
     <div class="joystick-container" id="right"><div class="joystick-stick"></div></div>
 
     <script>
-        let ws = new WebSocket("ws://" + location.host + "/ws");
+        let ws = null;
 
         let throttle=0,yaw=0,pitch=0,roll=0;
         let armed = false;
@@ -78,8 +82,28 @@
         const right = document.getElementById("right");
         const leftStick = left.querySelector(".joystick-stick");
         const rightStick = right.querySelector(".joystick-stick");
+        const statusEl = document.getElementById("status");
 
         const activeTouches = { left:null, right:null };
+
+        // motivos pelos quais o drone não arma (vindos da telemetria)
+        const BLK = {
+            1: "Baixe o throttle para armar",
+            2: "Sem sinal de controle",
+            3: "MPU6050 não encontrado",
+            4: "Calibrando… mantenha o drone parado",
+            6: "Calibração pendente (Configurar → Calibrar)",
+            7: "Orientação do sensor não bate com a gravidade (Configurar)"
+        };
+
+        // ===== POSIÇÃO DOS STICKS =====
+        // throttle fica onde foi solto: o stick esquerdo só volta ao centro no eixo X (yaw)
+        function resetSticks(){
+            leftStick.style.left = "50%";
+            leftStick.style.top = "100%";      // throttle 0 = fundo
+            rightStick.style.left = "50%";
+            rightStick.style.top = "50%";
+        }
 
         // ===== UPDATE STICK =====
         function updateStick(stick, container, clientX, clientY){
@@ -97,44 +121,29 @@
             return {xNorm, yNorm};
         }
 
+        // ===== ENVIO =====
+        function sendRaw(msg){
+            if(ws && ws.readyState === WebSocket.OPEN) ws.send(msg);
+        }
+
         // ===== ARM =====
         function updateArmUI() {
-            const btn = document.getElementById("armBtn");
-
-            if (armed) {
-                btn.innerText = "DISARM";
-            } else {
-                btn.innerText = "ARM";
-            }
+            document.getElementById("armBtn").innerText = armed ? "DISARM" : "ARM";
         }
 
         function toggleArm() {
-            if (!armed) {
-                ws.send("ARM");
-                armed = true;
-            } else {
-                ws.send("DISARM");
-                armed = false;
-            }
-            updateArmUI();
+            // o drone é quem decide: o botão só muda quando a telemetria confirmar
+            sendRaw(armed ? "DISARM" : "ARM");
+            if(navigator.vibrate) navigator.vibrate(10);
         }
 
         //modo
         function updateModeUI() {
-            const btn = document.querySelector("button[onclick='mode()']");
-
-            if (angleMode) {
-                btn.innerText = "ANGLE";
-            } else {
-                btn.innerText = "ACRO";
-            }
+            document.getElementById("modeBtn").innerText = angleMode ? "ANGLE" : "ACRO";
         }
 
         function mode() {
-            ws.send("MODE");
-            angleMode = !angleMode;
-            updateModeUI();
-
+            sendRaw("MODE:" + (angleMode ? "0" : "1"));
             if(navigator.vibrate) navigator.vibrate(10);
         }
 
@@ -186,8 +195,7 @@
 
                 if(t.identifier === activeTouches.left){
                     activeTouches.left = null;
-                    leftStick.style.left = "50%";
-                    leftStick.style.top = "50%";
+                    leftStick.style.left = "50%";   // só o yaw volta ao centro; o throttle fica onde foi solto
                     yaw = 0;
                 }
 
@@ -209,14 +217,15 @@
         document.addEventListener("touchend", handleEnd);
         document.addEventListener("touchcancel", handleEnd);
 
-        // ===== ENVIO =====
-        function send(){
-            ws.send(`${throttle},${yaw},${pitch},${roll}`);
-        }
-        setInterval(send, 30);
+        setInterval(() => sendRaw(`${throttle},${yaw},${pitch},${roll}`), 30);
 
         // ===== TELEMETRIA =====
-        ws.onmessage = (event) => {
+        function setStatus(text, cls){
+            statusEl.textContent = text;
+            statusEl.className = "status " + cls;
+        }
+
+        function onTelemetry(event){
             try {
                 const data = JSON.parse(event.data);
 
@@ -225,23 +234,50 @@
                 document.getElementById("bl").innerText = data.bl ?? 0;
                 document.getElementById("br").innerText = data.br ?? 0;
 
-                if(data.armed !== undefined){
-                    armed = data.armed == 1;
-                    updateArmUI();
-                }
+                armed = data.armed == 1;
+                angleMode = data.mode == 1;
+                updateArmUI();
+                updateModeUI();
 
-                if(data.mode !== undefined){
-                    angleMode = data.mode == 1;
-                    updateModeUI();
+                if(armed){
+                    setStatus("ARMADO", "ok");
+                } else {
+                    const fs = data.fs == 1 ? "Sinal perdido: desarmado. " : "";
+                    if(data.blk){
+                        setStatus(fs + (BLK[data.blk] || "Não pode armar"), "warn");
+                    } else {
+                        setStatus(fs + "Pronto para armar", "ok");
+                    }
                 }
-
             } catch (e) {
                 console.log("Erro JSON:", event.data);
             }
-        };
+        }
 
+        // ===== CONEXÃO (reconecta sozinho) =====
+        function connect(){
+            ws = new WebSocket("ws://" + location.host + "/ws");
+
+            ws.onmessage = onTelemetry;
+
+            ws.onclose = () => {
+                // sem link: zera tudo para não "pular" quando voltar
+                throttle = yaw = pitch = roll = 0;
+                activeTouches.left = activeTouches.right = null;
+                resetSticks();
+                armed = false;
+                updateArmUI();
+                setStatus("Sem conexão com o drone. Reconectando…", "off");
+                setTimeout(connect, 1000);
+            };
+
+            ws.onerror = () => ws.close();
+        }
+
+        resetSticks();
         updateArmUI();
         updateModeUI();
+        connect();
     </script>
 </body>
 </html>
